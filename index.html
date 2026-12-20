@@ -771,6 +771,57 @@ function sinSolapes(ws, sc, mn = 30, mx = 90) {
   return out;
 }
 
+/* ============== guardar el análisis (IndexedDB, en este navegador) ============== */
+const claveVod = f => `${f.name}|${f.size}|${f.lastModified}`;
+let dbIDB = null;
+function abrirIDB() {
+  if (dbIDB) return dbIDB;
+  dbIDB = new Promise((ok, mal) => {
+    if (!("indexedDB" in window)) return mal(new Error("sin IndexedDB"));
+    const r = indexedDB.open("clipsTimi", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("vods");
+    r.onsuccess = () => ok(r.result); r.onerror = () => mal(r.error);
+  });
+  dbIDB.catch(() => { dbIDB = null; });
+  return dbIDB;
+}
+async function idb(modo, fn) {
+  const d = await abrirIDB();
+  return new Promise((ok, mal) => { const tx = d.transaction("vods", modo), st = tx.objectStore("vods"), r = fn(st); tx.oncomplete = () => ok(r && r.result); tx.onerror = () => mal(tx.error); });
+}
+const CAMPOS_CLIP = ["id", "ini", "fin", "pico", "fuerza", "texto", "manual", "voz", "vozIni", "subs", "subsRango", "iPico"];
+const MAX_VODS = 20;   // se guardan los últimos 20 VODs; los más viejos se borran
+let tGuardar = null;
+function guardarVod() {
+  if (!S.file || (!S.db && !S.clips.length)) return;
+  clearTimeout(tGuardar);
+  const f = S.file;
+  tGuardar = setTimeout(async () => {
+    if (f !== S.file) return;
+    const datos = { nombre: f.name, fecha: Date.now(), db: S.db, nClip: S.nClip,
+      clips: S.clips.map(c => { const o = {}; for (const k of CAMPOS_CLIP) if (c[k] !== undefined) o[k] = c[k]; return o; }) };
+    try {
+      await idb("readwrite", st => st.put(datos, claveVod(f)));
+      const todos = await idb("readonly", st => st.getAll()), claves = await idb("readonly", st => st.getAllKeys());
+      if (claves.length > MAX_VODS) {
+        const viejas = claves.map((k, i) => [k, todos[i].fecha || 0]).sort((a, b) => a[1] - b[1]).slice(0, claves.length - MAX_VODS);
+        await idb("readwrite", st => { viejas.forEach(([k]) => st.delete(k)); });
+      }
+    } catch (e) { console.warn("no se pudo guardar el análisis:", e); }
+  }, 800);
+}
+async function recuperarVod(f) {
+  let d = null;
+  try { d = await idb("readonly", st => st.get(claveVod(f))); } catch (e) { console.warn(e); }
+  if (!d || f !== S.file) return false;
+  S.db = d.db || null; S.sc = S.db ? puntaje(S.db) : null; S.nClip = d.nClip || 0;
+  S.clips = (d.clips || []).map(c => { const x = { ...c }; if (x.subs) x.subsPag = paginasSubs(x.subs); if (x.voz) x.vozEstado = "ok"; return x; });
+  ordenar(); pintarLista(); seleccionar(S.clips.length ? 0 : -1); miniaturas();
+  $("#analisis").hidden = false; $("#barra-a").hidden = true;
+  $("#analisis-txt").textContent = `✓ Recuperé tu análisis de este VOD (${S.clips.length} clip${S.clips.length === 1 ? "" : "s"}${S.clips.some(c => c.voz) ? ", con la voz ya escuchada" : ""}). Si buscas de nuevo, es instantáneo.`;
+  return true;
+}
+
 /* ============================ cargar VOD ============================ */
 const vPrev = $("#v-prev"), vThumb = $("#v-thumb"), vExp = $("#v-exp");
 function cargarArchivo(f) {
@@ -778,7 +829,7 @@ function cargarArchivo(f) {
   if (S.ocupado) return avisar("Espera a que termine lo que se está haciendo.");
   if (!/\.(mp4|m4v|mov)$/i.test(f.name) && !/mp4|quicktime/.test(f.type)) avisar("Usa un archivo .mp4. Si es .mkv, conviértelo en OBS: Archivo → Remuxear grabaciones.");
   if (S.url) URL.revokeObjectURL(S.url);
-  S.file = f; S.url = URL.createObjectURL(f); S.clips = []; S.sel = -1; S.nClip = 0; S.A = null; S.sc = null; pararIA();
+  S.file = f; S.url = URL.createObjectURL(f); S.clips = []; S.sel = -1; S.nClip = 0; S.A = null; S.sc = null; S.db = null; pararIA(); clearTimeout(tGuardar);
   for (const v of [vPrev, vThumb, vExp]) { v.src = S.url; v.load(); }
   $("#drop-nombre").textContent = f.name; $("#drop-info").textContent = gb(f.size) + " · leyendo…";
   vThumb.onloadedmetadata = () => {
@@ -786,6 +837,8 @@ function cargarArchivo(f) {
     $("#drop-info").textContent = `${hms(S.dur)} de video · ${gb(f.size)} · ${S.vw}×${S.vh}`;
     $("#drop").classList.add("listo"); $("#drop-ico").textContent = "✓";
     pintarCam(); pintarLista(); seleccionar(-1);
+    $("#analisis").hidden = true; $("#barra-a").hidden = false;
+    recuperarVod(f);
   };
   vThumb.onerror = () => { avisar("Tu navegador no puede abrir este video. Usa un .mp4 en Chrome o Edge."); $("#drop-info").textContent = "No se pudo abrir"; };
 }
@@ -862,14 +915,20 @@ $("#buscar").onclick = async () => {
   const t0 = performance.now();
   $("#analisis-txt").textContent = "Escuchando el audio del VOD… (en un stream de 3 horas tarda 1 o 2 minutos)";
   try {
-    const db = await dbPorSegundo(S.file, S.dur, v => barra(v * 0.97), () => cancelarAnalisis);
+    $("#barra-a").hidden = false;
+    const db = S.db || await dbPorSegundo(S.file, S.dur, v => barra(v * 0.97), () => cancelarAnalisis);
     if (!db) { $("#analisis-txt").textContent = "Cancelado."; return; }
+    S.db = db;
     const sc = puntaje(db); S.sc = sc;
     let ws = picos(sc, n, 60).map(p => ventana(sc, p, S.dur));
     ws = sinSolapes(ws, sc);
     barra(1);
     const manuales = S.clips.filter(c => c.manual);
-    S.clips = ws.map(([a, b, p]) => ({ id: ++S.nClip, ini: Math.round(a), fin: Math.round(b), pico: p, fuerza: sc[p], texto: "", manual: false }));
+    const antes = S.clips.filter(c => !c.manual);
+    S.clips = ws.map(([a, b, p]) => {
+      const ini = Math.round(a), fin = Math.round(b), viejo = antes.find(c => c.ini === ini && c.fin === fin);
+      return viejo || { id: ++S.nClip, ini, fin, pico: p, fuerza: sc[p], texto: "", manual: false };
+    });
     S.clips.push(...manuales); ordenar();
     $("#analisis-txt").textContent = ws.length
       ? `Encontré ${ws.length} momentos en ${Math.round((performance.now() - t0) / 1000)} s. Míralos y descarga los que te gusten.`
@@ -921,6 +980,7 @@ function nombreClip(c) {
   return `${base}_${c.manual ? "manual" : "clip"}_${hms(c.ini).replace(/:/g, "")}`;
 }
 function pintarLista() {
+  guardarVod();
   const l = $("#lista");
   $("#lista-tit").textContent = S.clips.length ? `Tus clips (${S.clips.length})` : "Tus clips";
   $("#bajar-todos").disabled = !S.clips.length; $("#ia-btn").disabled = !S.clips.length;
