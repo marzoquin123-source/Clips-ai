@@ -1,0 +1,2 @@
+Versión antigua de la app ("Timi Clip Studio"), traída del repositorio Ai-clip
+antes de borrarlo (octubre de 2026). La app actual es el index.html de la raíz.
