@@ -225,6 +225,10 @@
               <button class="check on" id="ia-on" aria-pressed="true" aria-label="Analizar la voz con IA">✓</button>
               <span class="ia-lab">🧠 Analizar también la voz con IA <small>(Whisper, gratis · la 1ª vez descarga ~80 MB)</small></span>
             </div>
+            <div class="filas" style="margin-top:10px;gap:10px">
+              <button class="check on" id="gancho-on" aria-pressed="true" aria-label="Gancho automático">✓</button>
+              <span class="ia-lab">✂️ Gancho automático <small>Empieza cada clip al inicio de una frase, justo antes de lo bueno, y quita el silencio del final (usa la IA de voz)</small></span>
+            </div>
             <div id="pista-fila" hidden style="margin-top:14px">
               <p class="rot am" style="margin:0 0 6px">🎙️ Pista de audio para buscar momentos</p>
               <select id="pista" aria-label="Pista de audio para buscar momentos" style="font:inherit;padding:8px 10px;border:var(--b);background:var(--card2);color:inherit;width:100%"></select>
@@ -385,7 +389,7 @@ const LOGOS_BASE = {"twitch": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKA
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const W = 1080, H = 1920, TOP = 800;          // igual que make_clip.py
 const DEF = { usuario: "simplemente_timi", logos: ["twitch", "kick"], opacidad: 0.6, alto: 36,
-  cam: [2 / 1280, 537 / 720, 326 / 1280, 182 / 720], game: [332 / 1280, 0, 694 / 1280, 1], propios: {}, subs: true };
+  cam: [2 / 1280, 537 / 720, 326 / 1280, 182 / 720], game: [332 / 1280, 0, 694 / 1280, 1], propios: {}, subs: true, gancho: true };
 
 /* ------------------------------ estado ------------------------------ */
 let CFG = (() => { try { return Object.assign({}, DEF, JSON.parse(localStorage.getItem("clipsTimi") || "{}")); } catch { return { ...DEF }; } })();
@@ -506,6 +510,31 @@ function palabrasDe(chunks, base) {
     ws.forEach((w, i) => { const d = (b - a) * pesos[i] / tot; pal.push({ w: w.toUpperCase(), a: base + t, b: base + t + d }); t += d; });
   }
   return pal;
+}
+/** Gancho: el clip empieza al inicio de una frase unos segundos antes del pico y no termina en silencio */
+const GANCHO_ANTES = 5, GANCHO_MIN = 15;
+function calcularGancho(c) {
+  if (c.pico == null || !c.subs) return null;
+  const pal = c.subs.filter(p => p.a >= c.ini - 0.2 && p.b <= c.fin + 0.2);
+  if (pal.length < 3) return null;
+  const inicios = pal.filter((p, i) => i === 0 || p.a - pal[i - 1].b > 0.5 || /[.?!…]$/.test(pal[i - 1].w) || /^[¿¡]/.test(p.w)).map(p => p.a);
+  let ini = c.ini, fin = c.fin;
+  const cand = inicios.filter(t => t <= c.pico - 1.5 && t >= c.pico - 12 && t >= c.ini);
+  if (cand.length) ini = cand.reduce((m, t) => Math.abs(t - (c.pico - GANCHO_ANTES)) < Math.abs(m - (c.pico - GANCHO_ANTES)) ? t : m) - 0.3;
+  else if (pal[0].a - c.ini > 1.5 && pal[0].a <= c.pico) ini = pal[0].a - 0.3;       // al menos, sin silencio al inicio
+  const ultima = Math.max(...pal.map(p => p.b));
+  if (c.fin - ultima > 2 && ultima > c.pico + 3) fin = ultima + 0.8;                // sin silencio al final
+  ini = Math.max(c.ini, ini); fin = Math.min(c.fin, fin);
+  if (fin - ini < GANCHO_MIN) { fin = Math.min(c.fin, ini + GANCHO_MIN); ini = Math.max(c.ini, fin - GANCHO_MIN); }
+  ini = Math.round(ini * 10) / 10; fin = Math.round(fin * 10) / 10;
+  return (ini - c.ini) + (c.fin - fin) >= 1 ? [ini, fin] : null;
+}
+function aplicarGancho(c) {
+  if (!CFG.gancho || c.manual || c.ganchoHecho) return false;
+  const g = calcularGancho(c); c.ganchoHecho = g ? "si" : "nada";
+  if (!g) return false;
+  c.iniOrig = c.ini; c.finOrig = c.fin; [c.ini, c.fin] = g; c.blob = null; c.mini = null;
+  return true;
 }
 /** ¿Las palabras guardadas cubren todo el clip? (si se alargó, hay que escuchar otra vez) */
 const subsCubren = c => c.subsRango && c.subsRango[0] <= c.ini + 0.5 && c.subsRango[1] >= c.fin - 0.5;
@@ -898,7 +927,7 @@ async function idb(modo, fn) {
   const d = await abrirIDB();
   return new Promise((ok, mal) => { const tx = d.transaction("vods", modo), st = tx.objectStore("vods"), r = fn(st); tx.oncomplete = () => ok(r && r.result); tx.onerror = () => mal(tx.error); });
 }
-const CAMPOS_CLIP = ["id", "ini", "fin", "pico", "fuerza", "texto", "manual", "voz", "vozIni", "subs", "subsRango", "iPico"];
+const CAMPOS_CLIP = ["id", "ini", "fin", "pico", "fuerza", "texto", "manual", "voz", "vozIni", "subs", "subsRango", "iPico", "ganchoHecho", "iniOrig", "finOrig"];
 const MAX_VODS = 20;   // se guardan los últimos 20 VODs; los más viejos se borran
 let tGuardar = null;
 function guardarVod() {
@@ -1055,7 +1084,7 @@ $("#buscar").onclick = async () => {
     const manuales = S.clips.filter(c => c.manual);
     const antes = S.clips.filter(c => !c.manual);
     S.clips = ws.map(([a, b, p]) => {
-      const ini = Math.round(a), fin = Math.round(b), viejo = antes.find(c => c.ini === ini && c.fin === fin);
+      const ini = Math.round(a), fin = Math.round(b), viejo = antes.find(c => (c.iniOrig ?? c.ini) === ini && (c.finOrig ?? c.fin) === fin);
       return viejo || { id: ++S.nClip, ini, fin, pico: p, fuerza: sc[p], texto: "", manual: false };
     });
     S.clips.push(...manuales); ordenar();
@@ -1104,6 +1133,7 @@ $("#anadir").onclick = () => {
 };
 
 /* ============================ lista de clips ============================ */
+const durTxt = c => `${Math.round(c.fin - c.ini)} s`;
 function nombreClip(c) {
   const base = (S.file ? S.file.name.replace(/\.[^.]+$/, "") : "clip").replace(/[^\w\-áéíóúñÁÉÍÓÚÑ ]/g, "").trim().slice(0, 30).replace(/\s+/g, "_");
   return `${base}_${c.manual ? "manual" : "clip"}_${hms(c.ini).replace(/:/g, "")}`;
@@ -1121,7 +1151,7 @@ function pintarLista() {
       <div class="acc"><button class="btn chico prim ver">▶ VER</button><button class="btn chico baj">⬇</button></div>`;
     d.querySelector("b").innerHTML = (c.rank ? `<span class="rank">#${c.rank}</span>` : "") + `<span class="nm"></span>`;
     d.querySelector(".nm").textContent = `${c.manual ? "MANUAL" : "CLIP"} · ${hms(c.ini)}`;
-    d.querySelector("small").innerHTML = `${c.fin - c.ini} s` + (c.texto ? ` · <span class="txt"></span>` : "") + `<br>${insignia(c)}`;
+    d.querySelector("small").innerHTML = `${durTxt(c)}${c.ganchoHecho === "si" ? " · ✂️" : ""}` + (c.texto ? ` · <span class="txt"></span>` : "") + `<br>${insignia(c)}`;
     if (c.texto) d.querySelector(".txt").textContent = `"${c.texto}"`;
     const est = d.querySelector(".est");
     if (c.prog != null) { est.textContent = c.prog < 0 ? "EN COLA…" : `PROCESANDO… ${Math.round(c.prog * 100)}%`; est.style.color = "var(--amarillo)"; }
@@ -1155,7 +1185,7 @@ function pintarCtrl() {
   const c = clipSel(); $("#ctrl-vacio").hidden = !!c; $("#ctrl-si").hidden = !c; if (!c) return;
   $("#p-titulo").textContent = `${c.rank ? "#" + c.rank + " · " : ""}${c.manual ? "Clip manual" : "Clip"}`;
   pintarPotencial(c);
-  $("#p-meta").textContent = `${hms(c.ini)} → ${hms(c.fin)} · ${c.fin - c.ini} s`;
+  $("#p-meta").textContent = `${hms(c.ini)} → ${hms(c.fin)} · ${durTxt(c)}${c.ganchoHecho === "si" ? " · ✂️ con gancho" : ""}`;
   $("#t-ini").textContent = hms(c.ini); $("#t-fin").textContent = hms(c.fin);
   if (document.activeElement !== $("#p-texto")) $("#p-texto").value = c.texto || "";
   $("#bajar").disabled = c.prog != null;
@@ -1269,6 +1299,7 @@ function pintarPotencial(c) {
   if (c.voz && c.voz.texto) h += `<p class="voz">“<span class="vt"></span>”</p>`;
   h += `<div class="sug">`;
   if (c.voz && c.voz.frase && c.voz.frase !== (c.texto || "").toUpperCase()) h += `<button class="btn chico vio" id="usar-frase">USAR “<span class="fr"></span>” COMO TEXTO</button>`;
+  if (c.ganchoHecho === "si" && c.iniOrig != null) h += `<button class="btn chico" id="sin-gancho">↩ QUITAR GANCHO</button>`;
   if (p.partes.arranque != null && p.partes.arranque < 0.6 && c.iPico > 3) h += `<button class="btn chico" id="recortar">✂ EMPEZAR CERCA DE LO FUERTE</button>`;
   h += `</div>`;
   box.innerHTML = h;
@@ -1276,6 +1307,8 @@ function pintarPotencial(c) {
   const uf = box.querySelector("#usar-frase");
   if (uf) { uf.querySelector(".fr").textContent = c.voz.frase; uf.onclick = () => { c.texto = c.voz.frase; $("#p-texto").value = c.texto; c.blob = null; c.mini = null; dibujarPrev(); pintarLista(); pintarCtrl(); miniaturas(); }; }
   const rc = box.querySelector("#recortar");
+  const sg = box.querySelector("#sin-gancho");
+  if (sg) sg.onclick = async () => { c.ini = c.iniOrig; c.fin = c.finOrig; c.ganchoHecho = "deshecho"; c.blob = null; c.mini = null; calcularTodos(); pintarCtrl(); pintarLista(); miniaturas(); await irA(vPrev, c.ini); dibujarPrev(); actualizarTiempo(); };
   if (rc) rc.onclick = async () => { c.ini = Math.min(c.fin - 8, c.ini + c.iPico - 2); c.blob = null; c.mini = null; calcularTodos(); pintarCtrl(); pintarLista(); miniaturas(); await irA(vPrev, c.ini); dibujarPrev(); actualizarTiempo(); };
 }
 $("#orden").onclick = () => { S.orden = S.orden === "potencial" ? "tiempo" : "potencial"; $("#orden").textContent = "ORDEN: " + (S.orden === "potencial" ? "POTENCIAL" : "TIEMPO"); ordenar(); pintarLista(); pintarCtrl(); };
@@ -1288,6 +1321,9 @@ $("#subs-on").onclick = () => {
   S.clips.forEach(c => { c.blob = null; c.mini = null; }); dibujarPrev(); pintarLista(); miniaturas();
 };
 pintarSubs();
+function pintarGancho() { const b = $("#gancho-on"); b.classList.toggle("on", !!CFG.gancho); b.textContent = CFG.gancho ? "✓" : ""; b.setAttribute("aria-pressed", !!CFG.gancho); }
+$("#gancho-on").onclick = () => { CFG.gancho = !CFG.gancho; guardarCfg(); pintarGancho(); };
+pintarGancho();
 $("#ia-on").onclick = () => { S.ia = !S.ia; const b = $("#ia-on"); b.classList.toggle("on", S.ia); b.textContent = S.ia ? "✓" : ""; b.setAttribute("aria-pressed", S.ia); };
 
 /* ============== audio de un clip a 16 kHz (para Whisper) ============== */
@@ -1392,6 +1428,7 @@ async function escucharClip(c) {
   if (r.tipo === "error") throw new Error(r.msg);
   c.voz = analizarTexto(r.texto, r.chunks, c);
   c.subs = palabrasDe(r.chunks, ini); c.subsPag = paginasSubs(c.subs); c.subsRango = [ini, fin];
+  if (aplicarGancho(c) && c === clipSel()) irA(vPrev, c.ini).then(() => { dibujarPrev(); actualizarTiempo(); });
   if (CFG.subs) { c.blob = null; c.mini = null; }
 }
 function pararIA() { iaCancel = true; }
