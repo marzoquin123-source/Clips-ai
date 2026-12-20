@@ -144,6 +144,9 @@
   .logo-fila.off .n{color:var(--suave)} .logo-fila.off img{opacity:.5}
   .check{width:24px;height:24px;border:var(--b);background:var(--card2);cursor:pointer;display:grid;place-items:center;font-weight:800;color:var(--negro);padding:0;flex:none}
   .check.on{background:var(--amarillo)}
+  .sel-est{display:block;width:100%;margin-top:4px;font:inherit;font-size:14px;padding:7px 8px;border:var(--b);background:var(--card2);color:inherit}
+  .color-sub{width:34px;height:34px;border:var(--b);cursor:pointer;padding:0;font-size:12px;font-weight:800;color:#000}
+  .color-sub.on{outline:3px solid var(--violeta);outline-offset:2px}
   .nums{display:flex;gap:40px;flex-wrap:wrap;margin-top:28px}
   .nums .u{font-family:var(--ft);color:var(--amarillo);font-size:18px;margin-left:10px}
   .nota{font-family:var(--fm);font-size:12px;color:var(--suave);margin-top:8px;line-height:1.5}
@@ -292,6 +295,22 @@
                 <button class="check on" id="subs-on" aria-pressed="true" aria-label="Subtítulos automáticos">✓</button>
                 <span class="ia-lab">💬 Subtítulos automáticos <small id="subs-est">Se crean con la IA de voz al descargar · aplica a todos los clips</small></span>
               </div>
+              <details id="subs-estilo" style="margin-top:12px">
+                <summary class="rot am" style="cursor:pointer;margin:0">🎨 Estilo de subtítulos</summary>
+                <canvas id="subs-muestra" width="1080" height="260" aria-label="Muestra del estilo" style="width:100%;margin-top:10px;border:var(--b);background:#1a1a1e"></canvas>
+                <p class="ayuda" style="margin:10px 0 6px">Color de la palabra que se está diciendo</p>
+                <div class="filas" id="subs-colores" style="gap:8px"></div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px">
+                  <label class="ayuda" style="margin:0">Tamaño<select id="subs-tam" class="sel-est"><option value="60">Chico</option><option value="78">Normal</option><option value="96">Grande</option></select></label>
+                  <label class="ayuda" style="margin:0">Posición<select id="subs-pos" class="sel-est"><option value="arriba">Arriba del juego</option><option value="centro">Centro del juego</option><option value="abajo">Abajo</option></select></label>
+                  <label class="ayuda" style="margin:0">Fuente<select id="subs-fuente" class="sel-est"><option value="gruesa">Gruesa</option><option value="condensada">Condensada</option><option value="redonda">Redonda</option></select></label>
+                  <label class="ayuda" style="margin:0">Palabras a la vez<select id="subs-palabras" class="sel-est"><option value="1">1 (rápido)</option><option value="2">2</option><option value="3">3</option></select></label>
+                </div>
+                <div class="filas" style="margin-top:12px;gap:10px">
+                  <button class="check on" id="subs-emojis" aria-pressed="true" aria-label="Emojis automáticos">✓</button>
+                  <span class="ia-lab">😂 Emojis automáticos <small>Añade un emoji cuando se dice algo como "jaja", "no puede ser" o "me mató"</small></span>
+                </div>
+              </details>
               <div class="filas" style="margin-top:18px">
                 <button class="btn prim" id="bajar">⬇ DESCARGAR</button>
                 <button class="btn peligro" id="quitar">✕ QUITAR</button>
@@ -389,10 +408,12 @@ const LOGOS_BASE = {"twitch": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKA
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const W = 1080, H = 1920, TOP = 800;          // igual que make_clip.py
 const DEF = { usuario: "simplemente_timi", logos: ["twitch", "kick"], opacidad: 0.6, alto: 36,
-  cam: [2 / 1280, 537 / 720, 326 / 1280, 182 / 720], game: [332 / 1280, 0, 694 / 1280, 1], propios: {}, subs: true, gancho: true };
+  cam: [2 / 1280, 537 / 720, 326 / 1280, 182 / 720], game: [332 / 1280, 0, 694 / 1280, 1], propios: {}, subs: true, gancho: true,
+  subsEst: { color: "#ffe14d", tam: 78, pos: "abajo", fuente: "gruesa", palabras: 3, emojis: true } };
 
 /* ------------------------------ estado ------------------------------ */
 let CFG = (() => { try { return Object.assign({}, DEF, JSON.parse(localStorage.getItem("clipsTimi") || "{}")); } catch { return { ...DEF }; } })();
+CFG.subsEst = Object.assign({}, DEF.subsEst, CFG.subsEst || {});
 const guardarCfg = () => { try { localStorage.setItem("clipsTimi", JSON.stringify(CFG)); } catch {} };
 const S = { file: null, url: null, dur: 0, vw: 1280, vh: 720, clips: [], sel: -1, modo: "auto", ocupado: false, nClip: 0, A: null, sc: null, orden: "potencial", ia: true, pista: 0 };
 const imgs = {};
@@ -467,17 +488,31 @@ function fondoDosTonos(ctx) {
 }
 /** Dibuja el clip completo en coordenadas 1080x1920 */
 /* ===================== subtítulos (palabra por palabra) ===================== */
-/** Arma "páginas" de hasta 3 palabras (máx. ~16 letras) a partir de las palabras con tiempo absoluto */
+const FUENTES_SUBS = { gruesa: '900 {t}px "Arial Black", Arial, sans-serif', condensada: '400 {t}px Impact, "Arial Narrow", sans-serif', redonda: 'bold {t}px "Trebuchet MS", Verdana, sans-serif' };
+const POS_SUBS = { arriba: TOP + 190, centro: TOP + (H - TOP) / 2, abajo: H - 430 };
+const EMOJIS_SUBS = [[/\bja(ja)+|\bjsjs|\bxd+\b|\blol\b|\blmao/, "😂"], [/no puede ser|imposible|\bwtf\b/, "😱"], [/\bdios\b|en serio/, "😳"], [/\bme mat(o|aron)\b|\bmuer(to|ta)\b/, "💀"],
+  [/\bgg\b|\bgan(e|amos)\b|\bvict/, "🏆"], [/\bmira\b|\bojo\b/, "👀"], [/brutal|fuego|\bepic|bestia/, "🔥"], [/\bvamo+s?\b|\bdale\b/, "💪"],
+  [/\bayuda\b|\bauxilio\b/, "😰"], [/increible|buenisim|\bwow\b/, "🤩"], [/\bloco\b|\blocura\b/, "🤪"], [/\bclutch\b|\bpenta|\bquadra|\bcuadra|\btriple\b/, "⚡"]];
+function emojiDe(txt) { const t = sinTildes(txt); for (const [re, e] of EMOJIS_SUBS) if (re.test(t)) return e; return ""; }
+/** Arma "páginas" de 1 a 3 palabras (según el estilo) a partir de las palabras con tiempo absoluto */
 function paginasSubs(pal) {
-  const out = []; let cur = null;
+  const max = CFG.subsEst.palabras || 3, limite = max === 1 ? Infinity : max === 2 ? 12 : 16, out = []; let cur = null;
   for (const p of pal) {
     const largo = cur ? cur.ws.reduce((n, x) => n + x.w.length + 1, 0) + p.w.length : 0;
-    if (!cur || cur.ws.length >= 3 || largo > 16 || p.a - cur.b > 0.8) { cur = { ws: [], a: p.a, b: p.b }; out.push(cur); }
+    if (!cur || cur.ws.length >= max || largo > limite || p.a - cur.b > 0.8) { cur = { ws: [], a: p.a, b: p.b }; out.push(cur); }
     cur.ws.push(p); cur.b = p.b;
   }
+  // el emoji mira también las páginas siguientes (con 1 palabra a la vez, "NO / PUEDE / SER" es una sola frase)
+  out.forEach((pg, i) => {
+    const ws = []; for (let k = i; k < out.length && ws.length < 3; k++) ws.push(...out[k].ws.map(p => p.w));
+    const e = emojiDe(ws.join(" ")), prev = i > 0 ? out[i - 1] : null;
+    pg.emoji = e && !(prev && (prev.emoji === e || prev.emojiVisto === e)) ? e : "";
+    pg.emojiVisto = e;
+  });
   return out;
 }
-function dibujarSubs(ctx, c, t) {
+const rehacerPaginas = () => S.clips.forEach(c => { if (c.subs) c.subsPag = paginasSubs(c.subs); });
+function dibujarSubs(ctx, c, t, yForzado = null) {
   if (!CFG.subs || !c || !c.subsPag || t == null) return;
   const pags = c.subsPag; let pg = null;
   for (let i = 0; i < pags.length; i++) {
@@ -485,17 +520,22 @@ function dibujarSubs(ctx, c, t) {
     if (t >= pags[i].a - 0.05 && t < fin) { pg = pags[i]; break; }
   }
   if (!pg) return;
+  const est = CFG.subsEst, tam = est.tam || 78;
   ctx.save();
-  ctx.font = "900 78px Arial Black, Arial, sans-serif"; ctx.textBaseline = "middle"; ctx.textAlign = "left";
-  ctx.lineJoin = "round"; ctx.lineWidth = 14; ctx.strokeStyle = "#000";
-  const esp = ctx.measureText(" ").width, anchos = pg.ws.map(p => ctx.measureText(p.w).width);
-  let total = anchos.reduce((a, b) => a + b, 0) + esp * (pg.ws.length - 1);
+  ctx.font = (FUENTES_SUBS[est.fuente] || FUENTES_SUBS.gruesa).replace("{t}", tam); ctx.textBaseline = "middle"; ctx.textAlign = "left";
+  ctx.lineJoin = "round"; ctx.lineWidth = Math.round(tam * 0.18); ctx.strokeStyle = "#000";
+  const piezas = pg.ws.map(p => p.w), emoji = est.emojis && pg.emoji ? pg.emoji : "";
+  if (emoji) piezas.push(emoji);
+  const esp = ctx.measureText(" ").width, anchos = piezas.map(w => ctx.measureText(w).width);
+  const total = anchos.reduce((a, b) => a + b, 0) + esp * (piezas.length - 1);
   const k = total > W - 80 ? (W - 80) / total : 1;
-  const y = H - 430; let x = (W - total * k) / 2;
+  const y = yForzado ?? POS_SUBS[est.pos] ?? POS_SUBS.abajo; let x = (W - total * k) / 2;
   ctx.translate(x, y); ctx.scale(k, k); x = 0;
-  pg.ws.forEach((p, i) => {
-    const activa = t >= p.a && (t < p.b || i === pg.ws.length - 1);
-    ctx.strokeText(p.w, x, 0); ctx.fillStyle = activa ? "#ffe14d" : "#fff"; ctx.fillText(p.w, x, 0);
+  piezas.forEach((w, i) => {
+    if (i < pg.ws.length) {
+      const p = pg.ws[i], activa = t >= p.a && (t < p.b || i === pg.ws.length - 1);
+      ctx.strokeText(w, x, 0); ctx.fillStyle = activa && est.color !== "none" ? est.color : "#fff"; ctx.fillText(w, x, 0);
+    } else { ctx.fillStyle = "#fff"; ctx.fillText(w, x, 0); }      // emoji
     x += anchos[i] + esp;
   });
   ctx.restore();
@@ -1321,6 +1361,36 @@ $("#subs-on").onclick = () => {
   S.clips.forEach(c => { c.blob = null; c.mini = null; }); dibujarPrev(); pintarLista(); miniaturas();
 };
 pintarSubs();
+const COLORES_SUBS = [["#ffe14d", "Amarillo"], ["#4dff88", "Verde"], ["#4dd2ff", "Celeste"], ["#ff4dc4", "Rosa"], ["#ff5a3c", "Rojo"], ["none", "Sin resaltar"]];
+function muestraSubs() {
+  const cv = $("#subs-muestra"), x = cv.getContext("2d");
+  x.fillStyle = "#1a1a1e"; x.fillRect(0, 0, cv.width, cv.height);
+  const n = CFG.subsEst.palabras, ws = ["NO", "PUEDE", "SER"].slice(0, n).map((w, i) => ({ w, a: i, b: i + 1 }));
+  const c = { subsPag: [{ ws, a: 0, b: ws.length, emoji: emojiDe("no puede ser") }] }, antes = CFG.subs;
+  CFG.subs = true; dibujarSubs(x, c, Math.min(1.5, ws.length - 0.5), cv.height / 2); CFG.subs = antes;
+}
+function pintarEstilo() {
+  const e = CFG.subsEst;
+  $("#subs-colores").innerHTML = COLORES_SUBS.map(([v, n]) => `<button class="color-sub${e.color === v ? " on" : ""}" data-col="${v}" title="${n}" aria-label="${n}" aria-pressed="${e.color === v}" style="background:${v === "none" ? "#fff" : v}">${v === "none" ? "✕" : ""}</button>`).join("");
+  $$("#subs-colores .color-sub").forEach(b => b.onclick = () => estiloCambio({ color: b.dataset.col }));
+  $("#subs-tam").value = e.tam; $("#subs-pos").value = e.pos; $("#subs-fuente").value = e.fuente; $("#subs-palabras").value = e.palabras;
+  const be = $("#subs-emojis"); be.classList.toggle("on", !!e.emojis); be.textContent = e.emojis ? "✓" : ""; be.setAttribute("aria-pressed", !!e.emojis);
+  muestraSubs();
+}
+function estiloCambio(cambios) {
+  const antes = CFG.subsEst.palabras;
+  Object.assign(CFG.subsEst, cambios); guardarCfg();
+  if (CFG.subsEst.palabras !== antes) rehacerPaginas();
+  pintarEstilo();
+  S.clips.forEach(c => { if (c.subs) { c.blob = null; c.mini = null; } });
+  dibujarPrev(); clearTimeout(estiloCambio._t); estiloCambio._t = setTimeout(() => { pintarLista(); miniaturas(); }, 500);
+}
+$("#subs-tam").onchange = e => estiloCambio({ tam: +e.target.value });
+$("#subs-pos").onchange = e => estiloCambio({ pos: e.target.value });
+$("#subs-fuente").onchange = e => estiloCambio({ fuente: e.target.value });
+$("#subs-palabras").onchange = e => estiloCambio({ palabras: +e.target.value });
+$("#subs-emojis").onclick = () => estiloCambio({ emojis: !CFG.subsEst.emojis });
+pintarEstilo();
 function pintarGancho() { const b = $("#gancho-on"); b.classList.toggle("on", !!CFG.gancho); b.textContent = CFG.gancho ? "✓" : ""; b.setAttribute("aria-pressed", !!CFG.gancho); }
 $("#gancho-on").onclick = () => { CFG.gancho = !CFG.gancho; guardarCfg(); pintarGancho(); };
 pintarGancho();
