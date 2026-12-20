@@ -1481,34 +1481,54 @@ async function exportarRapido(c) {
   return true;
 }
 $("#bajar-todos").onclick = () => { S.clips.forEach(c => { if (!c.blob) descargar(c); }); avisar("Se descargarán uno por uno. Si el navegador pregunta, permite descargas múltiples.", true); };
-async function procesarCola() {
-  if (grabando) return; grabando = true; S.ocupado = "grabando";
+/* Hasta 2 clips a la vez: el codificador del navegador (por hardware) suele dar para más de uno.
+   Si un clip falla mientras otro se está creando, se baja a 1 a la vez y se reintenta solo. */
+let PARALELO = 2, activos = 0, colaRT = Promise.resolve();
+const esperarA = cond => new Promise(r => { const k = () => cond() ? r() : setTimeout(k, 200); k(); });
+function procesarCola() {
+  while (activos < PARALELO && cola.length) {
+    const c = cola.shift(); activos++; grabando = true; S.ocupado = "grabando";
+    exportarUno(c).finally(() => {
+      activos--;
+      if (!activos && !cola.length) { grabando = false; S.ocupado = false; }
+      procesarCola();
+    });
+  }
+}
+async function exportarUno(c) {
+  c.prog = 0; pintarLista();
   try {
-    while (cola.length) {
-      const c = cola.shift();
+    if (CFG.subs && !subsCubren(c)) {
+      c.vozEstado = "escuchando"; pintarLista();
+      try { await escucharClip(c); c.vozEstado = "ok"; calcularTodos(); }
+      catch (e) { console.warn(e); c.vozEstado = "error"; avisar("No se pudieron crear los subtítulos (" + e.message + "). El clip sale sin ellos."); }
+      if (c === clipSel()) { pintarCtrl(); dibujarPrev(); }
       c.prog = 0; pintarLista();
-      try {
-        if (CFG.subs && !subsCubren(c)) {
-          c.vozEstado = "escuchando"; pintarLista();
-          try { await escucharClip(c); c.vozEstado = "ok"; calcularTodos(); }
-          catch (e) { console.warn(e); c.vozEstado = "error"; avisar("No se pudieron crear los subtítulos (" + e.message + "). El clip sale sin ellos."); }
-          if (c === clipSel()) { pintarCtrl(); dibujarPrev(); }
-          c.prog = 0; pintarLista();
-        }
-        let ok = false;
-        try { ok = await exportarRapido(c); } catch (e) { console.warn("exportación rápida falló:", e); ok = false; }
-        if (!ok) {
-          if (!("MediaRecorder" in window)) throw new Error("tu navegador no puede crear videos");
-          prepararGrabadora();
-          $("#ayuda-bajar").innerHTML = "Tu navegador no puede procesar en segundo plano, así que el clip se graba en tiempo real. <b>No cambies de pestaña mientras se descarga.</b>";
-          await grabar(c);
-        }
-        guardarArchivo(c.blob, c.archivo); avisar(`✓ ${c.archivo} descargado`, true);
-      }
-      catch (e) { console.error(e); avisar("No se pudo crear el clip: " + e.message); }
-      c.prog = null; pintarLista(); pintarCtrl();
     }
-  } finally { grabando = false; S.ocupado = false; }
+    let ok = false;
+    try { ok = await exportarRapido(c); } catch (e) { console.warn("exportación rápida falló:", e); ok = false; }
+    if (!ok && activos > 1) {
+      // quizá el navegador no aguanta dos a la vez: desde ahora, uno por uno, y se reintenta solo
+      PARALELO = 1; c.prog = -1; pintarLista();
+      await esperarA(() => activos === 1);
+      c.prog = 0; pintarLista();
+      try { ok = await exportarRapido(c); } catch (e) { console.warn("exportación rápida falló otra vez:", e); ok = false; }
+    }
+    if (!ok) {
+      if (!("MediaRecorder" in window)) throw new Error("tu navegador no puede crear videos");
+      // la grabación en tiempo real usa un solo reproductor: va de a un clip
+      const turno = colaRT.then(async () => {
+        prepararGrabadora();
+        $("#ayuda-bajar").innerHTML = "Tu navegador no puede procesar en segundo plano, así que el clip se graba en tiempo real. <b>No cambies de pestaña mientras se descarga.</b>";
+        await grabar(c);
+      });
+      colaRT = turno.catch(() => {});
+      await turno;
+    }
+    guardarArchivo(c.blob, c.archivo); avisar(`✓ ${c.archivo} descargado`, true);
+  }
+  catch (e) { console.error(e); avisar("No se pudo crear el clip: " + e.message); }
+  c.prog = null; pintarLista(); pintarCtrl();
 }
 async function grabar(c) {
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d");
