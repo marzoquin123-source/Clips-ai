@@ -225,6 +225,11 @@
               <button class="check on" id="ia-on" aria-pressed="true" aria-label="Analizar la voz con IA">✓</button>
               <span class="ia-lab">🧠 Analizar también la voz con IA <small>(Whisper, gratis · la 1ª vez descarga ~80 MB)</small></span>
             </div>
+            <div id="pista-fila" hidden style="margin-top:14px">
+              <p class="rot am" style="margin:0 0 6px">🎙️ Pista de audio para buscar momentos</p>
+              <select id="pista" aria-label="Pista de audio para buscar momentos" style="font:inherit;padding:8px 10px;border:var(--b);background:var(--card2);color:inherit;width:100%"></select>
+              <p class="ayuda" style="margin-top:6px">Tu VOD tiene varias pistas de audio. Si en OBS tu micrófono va solo en una, elígela: así los gritos y risas cuentan más que las explosiones del juego, y la IA entiende mejor lo que dices. El clip descargado lleva siempre el audio completo.</p>
+            </div>
             <div style="margin-top:16px"><button class="btn prim" id="buscar">BUSCAR MOMENTOS →</button></div>
             <div id="analisis" hidden>
               <div class="barra" id="barra-a"><i></i><span>0%</span></div>
@@ -371,7 +376,7 @@ const DEF = { usuario: "simplemente_timi", logos: ["twitch", "kick"], opacidad: 
 /* ------------------------------ estado ------------------------------ */
 let CFG = (() => { try { return Object.assign({}, DEF, JSON.parse(localStorage.getItem("clipsTimi") || "{}")); } catch { return { ...DEF }; } })();
 const guardarCfg = () => { try { localStorage.setItem("clipsTimi", JSON.stringify(CFG)); } catch {} };
-const S = { file: null, url: null, dur: 0, vw: 1280, vh: 720, clips: [], sel: -1, modo: "auto", ocupado: false, nClip: 0, A: null, sc: null, orden: "potencial", ia: true };
+const S = { file: null, url: null, dur: 0, vw: 1280, vh: 720, clips: [], sel: -1, modo: "auto", ocupado: false, nClip: 0, A: null, sc: null, orden: "potencial", ia: true, pista: 0 };
 const imgs = {};
 function logoImg(id) {
   const src = LOGOS_BASE[id] || CFG.propios[id];
@@ -526,12 +531,27 @@ async function buscarMoov(f) {
   }
   throw new Error("no es un MP4 válido");
 }
-function pistaAudio(dv) {
-  const moov = { a: 8, b: dv.byteLength };
-  for (const trak of cajas(dv, moov.a, moov.b)) {
+/** Pistas de audio del MP4 (OBS puede grabar varias: mezcla, micrófono, juego…) */
+function pistasDeAudio(dv) {
+  const out = [];
+  for (const trak of cajas(dv, 8, dv.byteLength)) {
     if (trak.t !== "trak") continue;
     const mdia = hija(dv, trak, "mdia"); if (!mdia) continue;
     const hdlr = hija(dv, mdia, "hdlr"); if (!hdlr || tipo(dv, hdlr.a + 8) !== "soun") continue;
+    let nombre = "";
+    for (let q = hdlr.a + 24; q < hdlr.b; q++) { const ch = dv.getUint8(q); if (!ch) break; nombre += String.fromCharCode(ch); }
+    nombre = nombre.trim();
+    if (/^(sound ?(media )?handler|soundhandler|core media audio|gpac.*|isomedia.*|l-smash.*)$/i.test(nombre)) nombre = "";
+    out.push({ trak, mdia, nombre });
+  }
+  return out;
+}
+function pistaAudio(dv, cual = 0) {
+  const moov = { a: 8, b: dv.byteLength }, lista = pistasDeAudio(dv);
+  if (!lista.length) throw new Error("el video no tiene audio");
+  const elegida = lista[Math.min(Math.max(0, cual | 0), lista.length - 1)];
+  {
+    const { trak, mdia } = elegida;
     const tkhd = hija(dv, trak, "tkhd"), idPista = dv.getUint32(tkhd.a + (dv.getUint8(tkhd.a) === 1 ? 20 : 12));
     const mdhd = hija(dv, mdia, "mdhd"), v = dv.getUint8(mdhd.a);
     const escala = v === 1 ? dv.getUint32(mdhd.a + 20) : dv.getUint32(mdhd.a + 12);
@@ -588,7 +608,6 @@ function pistaAudio(dv) {
     if (mvex) for (const x of cajas(dv, mvex.a, mvex.b)) if (x.t === "trex" && dv.getUint32(x.a + 4) === idPista) trex = { dur: dv.getUint32(x.a + 12), tam: dv.getUint32(x.a + 16) };
     return { config, escala, n, tams, offs, ts, idPista, trex };
   }
-  throw new Error("el video no tiene audio");
 }
 
 /** MP4 fragmentado (descargas de Kick/Twitch): las muestras están en cajas moof, no en el moov */
@@ -634,7 +653,7 @@ async function leerFragmentos(f, A, progreso) {
 /** dB RMS por segundo, leyendo solo el audio y decodificándolo con WebCodecs */
 async function dbPorSegundo(f, dur, progreso, cancelado) {
   const dv = await buscarMoov(f);
-  const A = pistaAudio(dv);
+  const A = pistaAudio(dv, S.pista);
   if (!A.n) await leerFragmentos(f, A, v => progreso(v * 0.15));
   if (f === S.file) S.A = A;
   if (!A.n) throw new Error("no encontré el audio dentro del video");
@@ -798,7 +817,7 @@ function guardarVod() {
   const f = S.file;
   tGuardar = setTimeout(async () => {
     if (f !== S.file) return;
-    const datos = { nombre: f.name, fecha: Date.now(), db: S.db, nClip: S.nClip,
+    const datos = { nombre: f.name, fecha: Date.now(), db: S.db, pista: S.pista, nClip: S.nClip,
       clips: S.clips.map(c => { const o = {}; for (const k of CAMPOS_CLIP) if (c[k] !== undefined) o[k] = c[k]; return o; }) };
     try {
       await idb("readwrite", st => st.put(datos, claveVod(f)));
@@ -814,6 +833,7 @@ async function recuperarVod(f) {
   let d = null;
   try { d = await idb("readonly", st => st.get(claveVod(f))); } catch (e) { console.warn(e); }
   if (!d || f !== S.file) return false;
+  if (d.pista != null && $("#pista").options[d.pista]) { S.pista = d.pista; $("#pista").value = d.pista; S.A = null; }
   S.db = d.db || null; S.sc = S.db ? puntaje(S.db) : null; S.nClip = d.nClip || 0;
   S.clips = (d.clips || []).map(c => { const x = { ...c }; if (x.subs) x.subsPag = paginasSubs(x.subs); if (x.voz) x.vozEstado = "ok"; return x; });
   ordenar(); pintarLista(); seleccionar(S.clips.length ? 0 : -1); miniaturas();
@@ -822,6 +842,24 @@ async function recuperarVod(f) {
   return true;
 }
 
+/* ===================== elegir pista de audio ===================== */
+async function mostrarPistas(f) {
+  let lista = [];
+  try { lista = pistasDeAudio(await buscarMoov(f)); } catch (e) { console.warn(e); }
+  if (f !== S.file) return;
+  const sel = $("#pista");
+  S.pista = Math.min(S.pista, Math.max(0, lista.length - 1));
+  sel.innerHTML = lista.map((p, i) => `<option value="${i}">Pista ${i + 1}${i === 0 ? " · normalmente la mezcla completa" : ""}</option>`).join("");
+  lista.forEach((p, i) => { if (p.nombre) sel.options[i].textContent = `Pista ${i + 1} · ${p.nombre}`; });
+  sel.value = S.pista; $("#pista-fila").hidden = lista.length < 2;
+}
+$("#pista").onchange = e => {
+  const v = parseInt(e.target.value) || 0; if (v === S.pista) return;
+  if (S.ocupado === "analisis") { e.target.value = S.pista; return avisar("Espera a que termine la búsqueda de momentos."); }
+  S.pista = v; CFG.pista = v; guardarCfg(); S.A = null; S.db = null; pararIA();
+  if (S.clips.some(c => !c.manual)) avisar("Pista cambiada. Pulsa BUSCAR MOMENTOS para buscar con esta pista.", true);
+};
+
 /* ============================ cargar VOD ============================ */
 const vPrev = $("#v-prev"), vThumb = $("#v-thumb"), vExp = $("#v-exp");
 function cargarArchivo(f) {
@@ -829,7 +867,7 @@ function cargarArchivo(f) {
   if (S.ocupado) return avisar("Espera a que termine lo que se está haciendo.");
   if (!/\.(mp4|m4v|mov)$/i.test(f.name) && !/mp4|quicktime/.test(f.type)) avisar("Usa un archivo .mp4. Si es .mkv, conviértelo en OBS: Archivo → Remuxear grabaciones.");
   if (S.url) URL.revokeObjectURL(S.url);
-  S.file = f; S.url = URL.createObjectURL(f); S.clips = []; S.sel = -1; S.nClip = 0; S.A = null; S.sc = null; S.db = null; pararIA(); clearTimeout(tGuardar);
+  S.file = f; S.url = URL.createObjectURL(f); S.clips = []; S.sel = -1; S.nClip = 0; S.A = null; S.sc = null; S.db = null; S.pista = CFG.pista || 0; $("#pista-fila").hidden = true; pararIA(); clearTimeout(tGuardar);
   for (const v of [vPrev, vThumb, vExp]) { v.src = S.url; v.load(); }
   $("#drop-nombre").textContent = f.name; $("#drop-info").textContent = gb(f.size) + " · leyendo…";
   vThumb.onloadedmetadata = () => {
@@ -838,7 +876,7 @@ function cargarArchivo(f) {
     $("#drop").classList.add("listo"); $("#drop-ico").textContent = "✓";
     pintarCam(); pintarLista(); seleccionar(-1);
     $("#analisis").hidden = true; $("#barra-a").hidden = false;
-    recuperarVod(f);
+    mostrarPistas(f).finally(() => recuperarVod(f));
   };
   vThumb.onerror = () => { avisar("Tu navegador no puede abrir este video. Usa un .mp4 en Chrome o Edge."); $("#drop-info").textContent = "No se pudo abrir"; };
 }
@@ -1159,7 +1197,7 @@ $("#ia-on").onclick = () => { S.ia = !S.ia; const b = $("#ia-on"); b.classList.t
 
 /* ============== audio de un clip a 16 kHz (para Whisper) ============== */
 async function pistaCache() {
-  if (!S.A) { const dv = await buscarMoov(S.file); const A = pistaAudio(dv); if (!A.n) await leerFragmentos(S.file, A, () => {}); S.A = A; }
+  if (!S.A) { const dv = await buscarMoov(S.file); const A = pistaAudio(dv, S.pista); if (!A.n) await leerFragmentos(S.file, A, () => {}); S.A = A; }
   return S.A;
 }
 function indiceEn(A, seg) { let lo = 0, hi = A.n; while (lo < hi) { const m = (lo + hi) >> 1; if (A.ts[m] / A.escala < seg) lo = m + 1; else hi = m; } return lo; }
