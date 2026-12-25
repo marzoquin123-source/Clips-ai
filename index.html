@@ -119,6 +119,7 @@
   .ia-estado .barra{height:18px;margin-top:8px}
   .badge{display:inline-flex;align-items:center;gap:6px;font-family:var(--fm);font-weight:800;font-size:12px;padding:2px 8px;border:2px solid var(--linea);margin-top:6px}
   .badge.alto{background:var(--amarillo);color:var(--negro)} .badge.medio{background:var(--violeta);color:#fff} .badge.bajo{background:var(--card);color:var(--suave)}
+  .porque{display:block;margin-top:5px;font-size:11px}
   .badge.pend{background:transparent;color:var(--suave);border-style:dashed}
   .pot{margin-top:18px;border:var(--b);padding:12px;background:var(--card)}
   .pot:empty{display:none}
@@ -322,7 +323,7 @@
         <div class="filas entre" style="margin:30px 0 10px">
           <p class="rot" style="margin:0" id="lista-tit">Tus clips</p>
           <div class="filas" style="gap:10px">
-            <button class="btn chico" id="orden" title="Cambiar el orden">ORDEN: POTENCIAL</button>
+            <button class="btn chico" id="orden" title="Cambiar el orden">ORDEN: MEJOR A PEOR</button>
             <button class="btn chico vio" id="ia-btn" disabled>🧠 VOZ CON IA</button>
             <button class="btn chico" id="bajar-todos" disabled>⬇ DESCARGAR TODOS</button>
           </div>
@@ -1181,12 +1182,12 @@ $("#anadir").onclick = () => {
 const durTxt = c => `${Math.round(c.fin - c.ini)} s`;
 function nombreClip(c) {
   const base = (S.file ? S.file.name.replace(/\.[^.]+$/, "") : "clip").replace(/[^\w\-áéíóúñÁÉÍÓÚÑ ]/g, "").trim().slice(0, 30).replace(/\s+/g, "_");
-  return `${base}_${c.manual ? "manual" : "clip"}_${hms(c.ini).replace(/:/g, "")}`;
+  return `${c.rank ? "top" + String(c.rank).padStart(2, "0") + "_" : ""}${base}_${c.manual ? "manual" : "clip"}_${hms(c.ini).replace(/:/g, "")}`;
 }
 function pintarLista() {
   guardarVod();
   const l = $("#lista");
-  $("#lista-tit").textContent = S.clips.length ? `Tus clips (${S.clips.length})` : "Tus clips";
+  $("#lista-tit").textContent = S.clips.length ? `Tus clips (${S.clips.length})${S.orden === "potencial" && S.clips.some(c => c.rank) ? " · del mejor al peor" : ""}` : "Tus clips";
   $("#bajar-todos").disabled = !S.clips.length; $("#ia-btn").disabled = !S.clips.length;
   if (!S.clips.length) { l.innerHTML = '<p class="vacio">Aún no hay clips.</p>'; return; }
   l.innerHTML = "";
@@ -1261,7 +1262,7 @@ $("#scrub").oninput = async e => { const c = clipSel(); if (!c) return; await ir
 $$("[data-aj]").forEach(b => b.onclick = async () => {
   const c = clipSel(); if (!c) return; const [k, d] = b.dataset.aj.split(","); const dv = +d;
   if (k === "ini") c.ini = Math.max(0, Math.min(c.fin - 3, c.ini + dv)); else c.fin = Math.min(Math.floor(S.dur), Math.max(c.ini + 3, c.fin + dv));
-  c.blob = null; c.mini = null; calcularTodos(); pintarCtrl(); pintarLista(); miniaturas();
+  c.blob = null; c.mini = null; ordenar(); pintarCtrl(); pintarLista(); miniaturas();
   await irA(vPrev, k === "ini" ? c.ini : Math.max(c.ini, c.fin - 3)); dibujarPrev(); actualizarTiempo();
 });
 $("#p-texto").addEventListener("input", e => { const c = clipSel(); if (!c) return; c.texto = e.target.value; c.blob = null; c.mini = null; dibujarPrev(); clearTimeout(e.target._t); e.target._t = setTimeout(() => { pintarLista(); miniaturas(); }, 500); });
@@ -1325,10 +1326,16 @@ function ordenar() {
   if (sel) S.sel = S.clips.indexOf(sel);
 }
 const nivel = t => t >= 70 ? ["alto", "🔥 ALTO"] : t >= 45 ? ["medio", "MEDIO"] : ["bajo", "BAJO"];
+/** Lo más fuerte y lo más flojo del clip, para entender su puesto */
+function porque(p) {
+  const o = Object.keys(p).sort((a, b) => p[b] - p[a]); if (o.length < 2) return "";
+  const a = o[0], z = o[o.length - 1];
+  return `▲ ${NOMBRES[a]} ${Math.round(p[a] * 100)} &nbsp; ▼ ${NOMBRES[z]} ${Math.round(p[z] * 100)}`;
+}
 function insignia(c) {
   if (!c.pot || c.pot.total == null) return `<span class="badge pend">POTENCIAL: BUSCA MOMENTOS</span>`;
   const [k, et] = nivel(c.pot.total);
-  return `<span class="badge ${k}">${c.pot.total} · ${et}${c.voz ? " · 🧠" : ""}</span>`;
+  return `<span class="badge ${k}">${c.pot.total}/100 · ${et}${c.voz ? " · 🧠" : ""}</span><span class="porque">${porque(c.pot.partes)}</span>`;
 }
 const NOMBRES = { intensidad: "Intensidad", arranque: "Arranque", ritmo: "Ritmo", duracion: "Duración", voz: "Voz (IA)", chat: "Chat" };
 function pintarPotencial(c) {
@@ -1353,10 +1360,10 @@ function pintarPotencial(c) {
   if (uf) { uf.querySelector(".fr").textContent = c.voz.frase; uf.onclick = () => { c.texto = c.voz.frase; $("#p-texto").value = c.texto; c.blob = null; c.mini = null; dibujarPrev(); pintarLista(); pintarCtrl(); miniaturas(); }; }
   const rc = box.querySelector("#recortar");
   const sg = box.querySelector("#sin-gancho");
-  if (sg) sg.onclick = async () => { c.ini = c.iniOrig; c.fin = c.finOrig; c.ganchoHecho = "deshecho"; c.blob = null; c.mini = null; calcularTodos(); pintarCtrl(); pintarLista(); miniaturas(); await irA(vPrev, c.ini); dibujarPrev(); actualizarTiempo(); };
-  if (rc) rc.onclick = async () => { c.ini = Math.min(c.fin - 8, c.ini + c.iPico - 2); c.blob = null; c.mini = null; calcularTodos(); pintarCtrl(); pintarLista(); miniaturas(); await irA(vPrev, c.ini); dibujarPrev(); actualizarTiempo(); };
+  if (sg) sg.onclick = async () => { c.ini = c.iniOrig; c.fin = c.finOrig; c.ganchoHecho = "deshecho"; c.blob = null; c.mini = null; ordenar(); pintarCtrl(); pintarLista(); miniaturas(); await irA(vPrev, c.ini); dibujarPrev(); actualizarTiempo(); };
+  if (rc) rc.onclick = async () => { c.ini = Math.min(c.fin - 8, c.ini + c.iPico - 2); c.blob = null; c.mini = null; ordenar(); pintarCtrl(); pintarLista(); miniaturas(); await irA(vPrev, c.ini); dibujarPrev(); actualizarTiempo(); };
 }
-$("#orden").onclick = () => { S.orden = S.orden === "potencial" ? "tiempo" : "potencial"; $("#orden").textContent = "ORDEN: " + (S.orden === "potencial" ? "POTENCIAL" : "TIEMPO"); ordenar(); pintarLista(); pintarCtrl(); };
+$("#orden").onclick = () => { S.orden = S.orden === "potencial" ? "tiempo" : "potencial"; $("#orden").textContent = "ORDEN: " + (S.orden === "potencial" ? "MEJOR A PEOR" : "POR HORA"); ordenar(); pintarLista(); pintarCtrl(); };
 function pintarSubs() {
   const b = $("#subs-on"); b.classList.toggle("on", !!CFG.subs); b.textContent = CFG.subs ? "✓" : ""; b.setAttribute("aria-pressed", !!CFG.subs);
   $("#subs-est").textContent = CFG.subs ? "Se crean con la IA de voz al descargar · aplica a todos los clips" : "Apagados: los clips salen sin subtítulos";
@@ -1553,7 +1560,7 @@ function prepararGrabadora() {
 }
 function descargar(c) {
   if (S.ocupado === "analisis") return avisar("Espera a que termine la búsqueda de momentos.");
-  if (c.blob) return guardarArchivo(c.blob, c.archivo);
+  if (c.blob) { c.archivo = nombreClip(c) + c.archivo.slice(c.archivo.lastIndexOf(".")); return guardarArchivo(c.blob, c.archivo); }
   if (cola.includes(c) || c.prog != null) return;
   if ("MediaRecorder" in window) prepararGrabadora();      // por si hace falta el plan B (necesita un clic del usuario)
   c.prog = -1; cola.push(c); pintarLista(); pintarCtrl(); procesarCola();
